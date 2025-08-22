@@ -1,0 +1,301 @@
+package usecase
+
+import (
+	"context"
+	"fmt"
+	"go-microservice-template/internal/domain/change-domain/dto"
+	"go-microservice-template/internal/domain/change-domain/entity"
+	"go-microservice-template/internal/domain/change-domain/repository"
+	"go-microservice-template/pkg/httpclient"
+)
+
+// ChangeRequestUsecaseRefactored demonstrates how to refactor the use case to use HTTP clients
+// This is an example of how the existing ChangeRequestUsecase would be modified
+type ChangeRequestUsecaseRefactored struct {
+	changeRequestRepo repository.ChangeRequestRepo
+	// HTTP clients for cross-domain communication
+	userClient         *httpclient.UserClient
+	serviceClient      *httpclient.ServiceClient
+	notificationClient *httpclient.NotificationClient
+}
+
+// NewChangeRequestUsecaseRefactored creates a new refactored change request use case
+func NewChangeRequestUsecaseRefactored(
+	changeRequestRepo repository.ChangeRequestRepo,
+	domainClients *httpclient.DomainClients,
+) *ChangeRequestUsecaseRefactored {
+	return &ChangeRequestUsecaseRefactored{
+		changeRequestRepo:  changeRequestRepo,
+		userClient:         domainClients.UserClient,
+		serviceClient:      domainClients.ServiceClient,
+		notificationClient: domainClients.NotificationClient,
+	}
+}
+
+// CreateChangeRequest creates a new change request with cross-domain validation
+func (u *ChangeRequestUsecaseRefactored) CreateChangeRequest(ctx context.Context, req dto.CreateChangeRequestRequest) (*entity.ChangeRequest, error) {
+	// Validate service exists if ServiceID is provided
+	if req.ServiceID != nil {
+		validation, err := u.serviceClient.ValidateService(ctx, *req.ServiceID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to validate service: %w", err)
+		}
+		if !validation.Valid {
+			return nil, fmt.Errorf("service with ID %d does not exist or is inactive", *req.ServiceID)
+		}
+	}
+	
+	// Validate impacted services exist
+	if len(req.ImpactedServices) > 0 {
+		validServices, err := u.serviceClient.ValidateServices(ctx, req.ImpactedServices)
+		if err != nil {
+			return nil, fmt.Errorf("failed to validate impacted services: %w", err)
+		}
+		
+		for _, serviceID := range req.ImpactedServices {
+			if !validServices[serviceID] {
+				return nil, fmt.Errorf("impacted service with ID %d does not exist or is inactive", serviceID)
+			}
+		}
+	}
+	
+	// Validate approvers exist
+	if len(req.Approvers) > 0 {
+		// Convert approver strings to IDs (assuming they are user IDs as strings)
+		var approverIDs []int
+		for _, approverStr := range req.Approvers {
+			// In a real implementation, you might need to convert string to int
+			// or have a different validation mechanism
+			// For this example, we'll skip the conversion
+			_ = approverStr // Use the variable to avoid compilation error
+		}
+		
+		if len(approverIDs) > 0 {
+			validUsers, err := u.userClient.ValidateUsers(ctx, approverIDs)
+			if err != nil {
+				return nil, fmt.Errorf("failed to validate approvers: %w", err)
+			}
+			
+			for _, userID := range approverIDs {
+				if !validUsers[userID] {
+					return nil, fmt.Errorf("approver with ID %d does not exist or is inactive", userID)
+				}
+			}
+		}
+	}
+	
+	// Create the change request entity
+	changeRequest := entity.ChangeRequest{
+		ChangeTitle:           req.ChangeTitle,
+		Organization:          req.Organization,
+		Product:               req.Product,
+		ServiceID:             req.ServiceID,
+		RequestorName:         req.RequestorName,
+		RequestorContact:      req.RequestorContact,
+		RequestorOrganization: req.RequestorOrganization,
+		Description:           req.Description,
+		Justification:         req.Justification,
+		Attachment:            req.Attachment,
+		RiskDescription:       req.RiskDescription,
+		RiskLevel:             req.RiskLevel,
+		ImpactDescription:     req.ImpactDescription,
+		ImpactedServices:      req.ImpactedServices,
+		Approvers:             req.Approvers,
+	}
+	
+	// Save to repository
+	createdChangeRequest, err := u.changeRequestRepo.CreateChangeRequest(changeRequest)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create change request: %w", err)
+	}
+	
+	// Send notifications to approvers
+	if len(req.Approvers) > 0 {
+		message := fmt.Sprintf("New change request '%s' requires your approval", req.ChangeTitle)
+		// Convert approver strings to user IDs for notification
+		var approverIDs []int
+		// In a real implementation, you would convert approver strings to user IDs
+		
+		if err := u.notificationClient.NotifyMultipleUsers(ctx, approverIDs, message, "change_request_approval"); err != nil {
+			// Log error but don't fail the creation
+			fmt.Printf("Failed to send notifications to approvers: %v\n", err)
+		}
+	}
+	
+	return createdChangeRequest, nil
+}
+
+// UpdateChangeRequest updates an existing change request with validation
+func (u *ChangeRequestUsecaseRefactored) UpdateChangeRequest(ctx context.Context, id int, req dto.UpdateChangeRequestRequest) (*entity.ChangeRequest, error) {
+	// Get existing change request
+	existingChangeRequest, err := u.changeRequestRepo.GetChangeRequestByID(id)
+	if err != nil {
+		return nil, fmt.Errorf("change request not found: %w", err)
+	}
+	
+	// Validate service exists if ServiceID is being updated
+	if req.ServiceID != nil {
+		validation, err := u.serviceClient.ValidateService(ctx, *req.ServiceID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to validate service: %w", err)
+		}
+		if !validation.Valid {
+			return nil, fmt.Errorf("service with ID %d does not exist or is inactive", *req.ServiceID)
+		}
+	}
+	
+	// Validate impacted services if being updated
+	if req.ImpactedServices != nil && len(req.ImpactedServices) > 0 {
+		validServices, err := u.serviceClient.ValidateServices(ctx, req.ImpactedServices)
+		if err != nil {
+			return nil, fmt.Errorf("failed to validate impacted services: %w", err)
+		}
+		
+		for _, serviceID := range req.ImpactedServices {
+			if !validServices[serviceID] {
+				return nil, fmt.Errorf("impacted service with ID %d does not exist or is inactive", serviceID)
+			}
+		}
+	}
+	
+	// Update fields
+	if req.ChangeTitle != nil {
+		existingChangeRequest.ChangeTitle = *req.ChangeTitle
+	}
+	if req.Organization != nil {
+		existingChangeRequest.Organization = req.Organization
+	}
+	if req.Product != nil {
+		existingChangeRequest.Product = req.Product
+	}
+	if req.ServiceID != nil {
+		existingChangeRequest.ServiceID = req.ServiceID
+	}
+	if req.Description != nil {
+		existingChangeRequest.Description = req.Description
+	}
+	if req.Justification != nil {
+		existingChangeRequest.Justification = req.Justification
+	}
+	if req.RiskDescription != nil {
+		existingChangeRequest.RiskDescription = req.RiskDescription
+	}
+	if req.RiskLevel != nil {
+		existingChangeRequest.RiskLevel = req.RiskLevel
+	}
+	if req.ImpactDescription != nil {
+		existingChangeRequest.ImpactDescription = req.ImpactDescription
+	}
+	if req.ImpactedServices != nil {
+		existingChangeRequest.ImpactedServices = req.ImpactedServices
+	}
+	if req.Approvers != nil {
+		existingChangeRequest.Approvers = req.Approvers
+	}
+	if req.ApproveMessage != nil {
+		existingChangeRequest.ApproveMessage = req.ApproveMessage
+	}
+	
+	// Update in repository
+	updatedChangeRequest, err := u.changeRequestRepo.UpdateChangeRequest(id, *existingChangeRequest)
+	if err != nil {
+		return nil, fmt.Errorf("failed to update change request: %w", err)
+	}
+	
+	// Send notification about the update
+	if req.Approvers != nil && len(req.Approvers) > 0 {
+		message := fmt.Sprintf("Change request '%s' has been updated", existingChangeRequest.ChangeTitle)
+		// Convert approver strings to user IDs for notification
+		var approverIDs []int
+		// In a real implementation, you would convert approver strings to user IDs
+		
+		if err := u.notificationClient.NotifyMultipleUsers(ctx, approverIDs, message, "change_request_update"); err != nil {
+			// Log error but don't fail the update
+			fmt.Printf("Failed to send update notifications: %v\n", err)
+		}
+	}
+	
+	return updatedChangeRequest, nil
+}
+
+// ApproveChangeRequest approves a change request and sends notifications
+func (u *ChangeRequestUsecaseRefactored) ApproveChangeRequest(ctx context.Context, id int, approverID int, message string) error {
+	// Validate approver exists
+	validation, err := u.userClient.ValidateUser(ctx, approverID)
+	if err != nil {
+		return fmt.Errorf("failed to validate approver: %w", err)
+	}
+	if !validation.Valid {
+		return fmt.Errorf("approver with ID %d does not exist or is inactive", approverID)
+	}
+	
+	// Get change request
+	changeRequest, err := u.changeRequestRepo.GetChangeRequestByID(id)
+	if err != nil {
+		return fmt.Errorf("change request not found: %w", err)
+	}
+	
+	// Update approval status (this would be implemented in the repository)
+	// For this example, we'll just update the approve message
+	changeRequest.ApproveMessage = &message
+	
+	_, err = u.changeRequestRepo.UpdateChangeRequest(id, *changeRequest)
+	if err != nil {
+		return fmt.Errorf("failed to update change request approval: %w", err)
+	}
+	
+	// Send notification about approval
+	notificationMessage := fmt.Sprintf("Change request '%s' has been approved", changeRequest.ChangeTitle)
+	_ = notificationMessage // Use the variable to avoid compilation error
+	
+	// Notify the requestor (if we had a requestor user ID)
+	// For this example, we'll skip this part since we don't have a requestor user ID in the entity
+	
+	return nil
+}
+
+// GetChangeRequestWithDetails gets a change request with enriched details from other domains
+func (u *ChangeRequestUsecaseRefactored) GetChangeRequestWithDetails(ctx context.Context, id int) (*dto.ChangeRequestWithDetailsResponse, error) {
+	// Get the change request
+	changeRequest, err := u.changeRequestRepo.GetChangeRequestByID(id)
+	if err != nil {
+		return nil, fmt.Errorf("change request not found: %w", err)
+	}
+	
+	// Create response DTO
+	response := &dto.ChangeRequestWithDetailsResponse{
+		ChangeRequest: *changeRequest,
+	}
+	
+	// Enrich with service details if ServiceID exists
+	if changeRequest.ServiceID != nil {
+		serviceInfo, err := u.serviceClient.GetServiceByID(ctx, *changeRequest.ServiceID)
+		if err == nil {
+			response.ServiceDetails = serviceInfo
+		}
+	}
+	
+	// Enrich with impacted services details
+	if len(changeRequest.ImpactedServices) > 0 {
+		impactedServices, err := u.serviceClient.GetServicesByIDs(ctx, changeRequest.ImpactedServices)
+		if err == nil {
+			response.ImpactedServicesDetails = impactedServices
+		}
+	}
+	
+	// Enrich with approver details
+	if len(changeRequest.Approvers) > 0 {
+		// Convert approver strings to user IDs
+		var approverIDs []int
+		// In a real implementation, you would convert approver strings to user IDs
+		
+		if len(approverIDs) > 0 {
+			approverUsers, err := u.userClient.GetUsersByIDs(ctx, approverIDs)
+			if err == nil {
+				response.ApproverDetails = approverUsers
+			}
+		}
+	}
+	
+	return response, nil
+}

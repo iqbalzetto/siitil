@@ -1,0 +1,140 @@
+package app
+
+import (
+	"database/sql"
+	changeRequestHandler "go-microservice-template/internal/domain/change-domain/handler"
+	changeRequestPostgres "go-microservice-template/internal/domain/change-domain/repository/postgres"
+	changeRequestUsecase "go-microservice-template/internal/domain/change-domain/usecase"
+	notificationHandler "go-microservice-template/internal/domain/notification-domain/handler"
+	notificationPostgres "go-microservice-template/internal/domain/notification-domain/repository/postgres"
+	notificationUsecase "go-microservice-template/internal/domain/notification-domain/usecase"
+	serviceHandler "go-microservice-template/internal/domain/service-domain/handler"
+	servicePostgres "go-microservice-template/internal/domain/service-domain/repository/postgres"
+	serviceUsecase "go-microservice-template/internal/domain/service-domain/usecase"
+	userHandler "go-microservice-template/internal/domain/user-domain/handler"
+	userPostgres "go-microservice-template/internal/domain/user-domain/repository/postgres"
+	userUsecase "go-microservice-template/internal/domain/user-domain/usecase"
+	"go-microservice-template/pkg/httpclient"
+
+	"github.com/minio/minio-go/v7"
+)
+
+// InitUserDomainHandlerRefactored initializes user domain handlers (no changes needed for user domain)
+func InitUserDomainHandlerRefactored(db *sql.DB, mc *minio.Client) *userHandler.UserDomainHandlers {
+	// Initialize repositories
+	userRepo := userPostgres.NewUserRepository(db)
+	// Initialize usecases
+	userUsecaseInstance := userUsecase.NewUserUsecase(userRepo, mc)
+	// Initialize handlers
+	userHandlerInstance := userHandler.NewUserHandler(userUsecaseInstance)
+
+	return &userHandler.UserDomainHandlers{
+		UserHandler: userHandlerInstance,
+	}
+}
+
+// InitServiceDomainHandlerRefactored initializes service domain handlers (no changes needed for service domain)
+func InitServiceDomainHandlerRefactored(db *sql.DB) *serviceHandler.ServiceDomainHandlers {
+	// Initialize repositories
+	serviceRepo := servicePostgres.NewServiceRepository(db)
+	// Initialize usecases
+	serviceUsecaseInstance := serviceUsecase.NewServiceUsecase(serviceRepo)
+	// Initialize handlers
+	serviceHandlerInstance := serviceHandler.NewServiceHandler(serviceUsecaseInstance)
+
+	return &serviceHandler.ServiceDomainHandlers{
+		ServiceHandler: serviceHandlerInstance,
+	}
+}
+
+// InitNotificationDomainHandlerRefactored initializes notification domain handlers with HTTP clients
+func InitNotificationDomainHandlerRefactored(db *sql.DB, domainClients *httpclient.DomainClients) *notificationHandler.NotificationDomainHandlers {
+	// Initialize repositories
+	notificationRepo := notificationPostgres.NewNotificationRepository(db)
+	
+	// Initialize usecases with HTTP clients
+	notificationUsecaseInstance := notificationUsecase.NewNotificationUsecaseRefactored(
+		notificationRepo,
+		domainClients.UserClient,
+	)
+	
+	// Initialize handlers
+	notificationHandlerInstance := notificationHandler.NewNotificationHandler(notificationUsecaseInstance)
+
+	return &notificationHandler.NotificationDomainHandlers{
+		NotificationHandler: notificationHandlerInstance,
+	}
+}
+
+// InitChangeRequestDomainHandlerRefactored initializes change request domain handlers with HTTP clients
+func InitChangeRequestDomainHandlerRefactored(db *sql.DB, domainClients *httpclient.DomainClients) *changeRequestHandler.ChangeRequestDomainHandlers {
+	// Initialize repositories
+	changeRequestRepo := changeRequestPostgres.NewChangeRequestRepository(db)
+	changeRequestCommentRepo := changeRequestPostgres.NewChangeRequestCommentRepository(db)
+
+	// Initialize usecases with HTTP clients
+	changeRequestUsecaseInstance := changeRequestUsecase.NewChangeRequestUsecaseRefactored(
+		changeRequestRepo,
+		domainClients,
+	)
+	changeRequestCommentUsecaseInstance := changeRequestUsecase.NewChangeRequestCommentUsecase(changeRequestCommentRepo)
+
+	// Initialize handlers
+	changeRequestHandlerInstance := changeRequestHandler.NewChangeRequestHandler(changeRequestUsecaseInstance)
+	changeRequestCommentHandlerInstance := changeRequestHandler.NewChangeRequestCommentHandler(changeRequestCommentUsecaseInstance)
+
+	return &changeRequestHandler.ChangeRequestDomainHandlers{
+		ChangeRequestHandler:        changeRequestHandlerInstance,
+		ChangeRequestCommentHandler: changeRequestCommentHandlerInstance,
+	}
+}
+
+// InitAllDomainHandlersRefactored initializes all domain handlers with proper HTTP client setup
+func InitAllDomainHandlersRefactored(db *sql.DB, mc *minio.Client) (
+	*userHandler.UserDomainHandlers,
+	*serviceHandler.ServiceDomainHandlers,
+	*notificationHandler.NotificationDomainHandlers,
+	*changeRequestHandler.ChangeRequestDomainHandlers,
+) {
+	// Initialize domain clients configuration
+	config := httpclient.GetDomainConfig()
+	domainClients := httpclient.NewDomainClients(config)
+	
+	// Initialize all domain handlers
+	userDomainHandlers := InitUserDomainHandlerRefactored(db, mc)
+	serviceDomainHandlers := InitServiceDomainHandlerRefactored(db)
+	notificationDomainHandlers := InitNotificationDomainHandlerRefactored(db, domainClients)
+	changeRequestDomainHandlers := InitChangeRequestDomainHandlerRefactored(db, domainClients)
+	
+	return userDomainHandlers, serviceDomainHandlers, notificationDomainHandlers, changeRequestDomainHandlers
+}
+
+// MicroserviceConfig represents configuration for running domains as separate microservices
+type MicroserviceConfig struct {
+	RunAsMonolith bool
+	DomainPorts   map[string]int
+}
+
+// InitMicroserviceHandlers initializes handlers for microservice deployment
+func InitMicroserviceHandlers(db *sql.DB, mc *minio.Client, config MicroserviceConfig) {
+	if config.RunAsMonolith {
+		// Run as monolith with HTTP clients for loose coupling
+		InitAllDomainHandlersRefactored(db, mc)
+	} else {
+		// Run as separate microservices
+		// Each domain would be deployed separately with its own database connection
+		// and would communicate via HTTP APIs
+		
+		// Example for user service:
+		// if shouldRunUserService() {
+		//     userDomainHandlers := InitUserDomainHandlerRefactored(db, mc)
+		//     startUserService(userDomainHandlers, config.DomainPorts["user"])
+		// }
+		
+		// Example for service service:
+		// if shouldRunServiceService() {
+		//     serviceDomainHandlers := InitServiceDomainHandlerRefactored(db)
+		//     startServiceService(serviceDomainHandlers, config.DomainPorts["service"])
+		// }
+	}
+}

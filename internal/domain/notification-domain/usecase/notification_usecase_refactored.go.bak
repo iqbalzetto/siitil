@@ -1,0 +1,183 @@
+package usecase
+
+import (
+	"context"
+	"fmt"
+	"go-microservice-template/internal/domain/notification-domain/dto"
+	"go-microservice-template/internal/domain/notification-domain/entity"
+	"go-microservice-template/internal/domain/notification-domain/repository"
+	"go-microservice-template/pkg/httpclient"
+)
+
+// NotificationUsecaseRefactored demonstrates how to refactor the notification use case to validate users via HTTP
+type NotificationUsecaseRefactored struct {
+	notificationRepo repository.NotificationRepo
+	// HTTP client for user domain communication
+	userClient *httpclient.UserClient
+}
+
+// NewNotificationUsecaseRefactored creates a new refactored notification use case
+func NewNotificationUsecaseRefactored(
+	notificationRepo repository.NotificationRepo,
+	userClient *httpclient.UserClient,
+) *NotificationUsecaseRefactored {
+	return &NotificationUsecaseRefactored{
+		notificationRepo: notificationRepo,
+		userClient:       userClient,
+	}
+}
+
+// CreateNotification creates a new notification with user validation
+func (u *NotificationUsecaseRefactored) CreateNotification(ctx context.Context, req dto.CreateNotificationRequest) (*entity.Notification, error) {
+	// Validate that the user exists and is active
+	validation, err := u.userClient.ValidateUser(ctx, req.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to validate user: %w", err)
+	}
+	if !validation.Valid {
+		return nil, fmt.Errorf("user with ID %d does not exist or is inactive", req.UserID)
+	}
+	
+	// Set default type if not provided
+	notificationType := req.Type
+	if notificationType == "" {
+		notificationType = "info"
+	}
+	
+	// Create notification entity
+	notification := entity.Notification{
+		Message: req.Message,
+		Type:    notificationType,
+		UserID:  req.UserID,
+	}
+	
+	// Save to repository
+	createdNotification, err := u.notificationRepo.CreateNotification(notification)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create notification: %w", err)
+	}
+	
+	return createdNotification, nil
+}
+
+// CreateNotificationForMultipleUsers creates notifications for multiple users with validation
+func (u *NotificationUsecaseRefactored) CreateNotificationForMultipleUsers(ctx context.Context, userIDs []int, message, notificationType string) error {
+	// Validate all users exist and are active
+	validUsers, err := u.userClient.ValidateUsers(ctx, userIDs)
+	if err != nil {
+		return fmt.Errorf("failed to validate users: %w", err)
+	}
+	
+	// Create notifications only for valid users
+	for userID, isValid := range validUsers {
+		if !isValid {
+			// Log warning but continue with other users
+			fmt.Printf("Skipping notification for invalid user ID %d\n", userID)
+			continue
+		}
+		
+		req := dto.CreateNotificationRequest{
+			UserID:  userID,
+			Message: message,
+			Type:    notificationType,
+		}
+		
+		if _, err := u.CreateNotification(ctx, req); err != nil {
+			// Log error but continue with other users
+			fmt.Printf("Failed to create notification for user %d: %v\n", userID, err)
+		}
+	}
+	
+	return nil
+}
+
+// GetNotificationsByUserIDWithUserDetails gets notifications for a user with user details
+func (u *NotificationUsecaseRefactored) GetNotificationsByUserIDWithUserDetails(ctx context.Context, userID int) (*dto.NotificationsWithUserDetailsResponse, error) {
+	// Validate user exists
+	validation, err := u.userClient.ValidateUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to validate user: %w", err)
+	}
+	if !validation.Valid {
+		return nil, fmt.Errorf("user with ID %d does not exist or is inactive", userID)
+	}
+	
+	// Get notifications
+	notifications, err := u.notificationRepo.GetNotificationsByUserID(userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get notifications: %w", err)
+	}
+	
+	// Create response with user details
+	response := &dto.NotificationsWithUserDetailsResponse{
+		Notifications: notifications,
+		UserDetails:   &validation.User,
+	}
+	
+	return response, nil
+}
+
+// CreateSystemNotification creates a system-wide notification for all active users
+func (u *NotificationUsecaseRefactored) CreateSystemNotification(ctx context.Context, message, notificationType string) error {
+	// This would require a new endpoint in the user service to get all active user IDs
+	// For this example, we'll assume we have such an endpoint
+	
+	// In a real implementation, you would call something like:
+	// activeUserIDs, err := u.userClient.GetActiveUserIDs(ctx)
+	// if err != nil {
+	//     return fmt.Errorf("failed to get active users: %w", err)
+	// }
+	
+	// For this example, we'll skip the implementation
+	// return u.CreateNotificationForMultipleUsers(ctx, activeUserIDs, message, notificationType)
+	
+	return fmt.Errorf("system notification not implemented - requires GetActiveUserIDs endpoint")
+}
+
+// CreateChangeRequestNotification creates a notification related to a change request
+func (u *NotificationUsecaseRefactored) CreateChangeRequestNotification(ctx context.Context, userID, changeRequestID int, action string) error {
+	// Validate user exists
+	validation, err := u.userClient.ValidateUser(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("failed to validate user: %w", err)
+	}
+	if !validation.Valid {
+		return fmt.Errorf("user with ID %d does not exist or is inactive", userID)
+	}
+	
+	// Create notification message
+	message := fmt.Sprintf("Change request #%d has been %s", changeRequestID, action)
+	
+	req := dto.CreateNotificationRequest{
+		UserID:  userID,
+		Message: message,
+		Type:    "change_request",
+	}
+	
+	_, err = u.CreateNotification(ctx, req)
+	return err
+}
+
+// CreateServiceNotification creates a notification related to a service
+func (u *NotificationUsecaseRefactored) CreateServiceNotification(ctx context.Context, userID, serviceID int, action string) error {
+	// Validate user exists
+	validation, err := u.userClient.ValidateUser(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("failed to validate user: %w", err)
+	}
+	if !validation.Valid {
+		return fmt.Errorf("user with ID %d does not exist or is inactive", userID)
+	}
+	
+	// Create notification message
+	message := fmt.Sprintf("Service #%d has been %s", serviceID, action)
+	
+	req := dto.CreateNotificationRequest{
+		UserID:  userID,
+		Message: message,
+		Type:    "service",
+	}
+	
+	_, err = u.CreateNotification(ctx, req)
+	return err
+}
